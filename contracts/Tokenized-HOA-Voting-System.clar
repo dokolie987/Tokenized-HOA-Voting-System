@@ -9,6 +9,16 @@
 (define-constant ERR_NOT_HOMEOWNER (err u107))
 (define-constant ERR_ALREADY_HOMEOWNER (err u108))
 
+(define-constant ERR_EMERGENCY_ACTIVE (err u109))
+(define-constant ERR_EMERGENCY_THRESHOLD_NOT_MET (err u110))
+(define-constant ERR_CONTRACT_PAUSED (err u111))
+(define-constant EMERGENCY_VOTING_DURATION u144)
+(define-constant EMERGENCY_THRESHOLD u75)
+
+(define-data-var emergency-active bool false)
+(define-data-var contract-paused bool false)
+(define-data-var emergency-proposal-id uint u0)
+
 (define-fungible-token hoa-token)
 
 (define-data-var proposal-counter uint u0)
@@ -258,4 +268,122 @@
 
 (define-read-only (get-total-token-supply)
   (ft-get-supply hoa-token)
+)
+
+
+(define-map emergency-votes {proposal-id: uint, voter: principal} bool)
+(define-map emergency-proposals uint
+  {
+    title: (string-ascii 100),
+    emergency-type: (string-ascii 50),
+    requested-amount: uint,
+    proposer: principal,
+    start-block: uint,
+    end-block: uint,
+    yes-votes: uint,
+    total-voting-power: uint,
+    executed: bool
+  }
+)
+
+(define-public (create-emergency-proposal (title (string-ascii 100)) (emergency-type (string-ascii 50)) (requested-amount uint))
+  (let (
+    (caller tx-sender)
+    (proposal-id (+ (var-get emergency-proposal-id) u1))
+    (homeowner-data (unwrap! (map-get? homeowners caller) ERR_NOT_HOMEOWNER))
+  )
+    (asserts! (not (var-get contract-paused)) ERR_CONTRACT_PAUSED)
+    (asserts! (not (var-get emergency-active)) ERR_EMERGENCY_ACTIVE)
+    (asserts! (>= (get tokens homeowner-data) u10) ERR_INSUFFICIENT_TOKENS)
+    
+    (map-set emergency-proposals proposal-id
+      {
+        title: title,
+        emergency-type: emergency-type,
+        requested-amount: requested-amount,
+        proposer: caller,
+        start-block: stacks-block-height,
+        end-block: (+ stacks-block-height EMERGENCY_VOTING_DURATION),
+        yes-votes: u0,
+        total-voting-power: u0,
+        executed: false
+      }
+    )
+    (var-set emergency-proposal-id proposal-id)
+    (var-set emergency-active true)
+    (ok proposal-id)
+  )
+)
+
+(define-public (emergency-vote (proposal-id uint))
+  (let (
+    (caller tx-sender)
+    (homeowner-data (unwrap! (map-get? homeowners caller) ERR_NOT_HOMEOWNER))
+    (proposal-data (unwrap! (map-get? emergency-proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+    (voting-power (get tokens homeowner-data))
+  )
+    (asserts! (is-none (map-get? emergency-votes {proposal-id: proposal-id, voter: caller})) ERR_ALREADY_VOTED)
+    (asserts! (<= stacks-block-height (get end-block proposal-data)) ERR_VOTING_ENDED)
+    
+    (map-set emergency-votes {proposal-id: proposal-id, voter: caller} true)
+    (map-set emergency-proposals proposal-id
+      (merge proposal-data
+        {
+          yes-votes: (+ (get yes-votes proposal-data) voting-power),
+          total-voting-power: (+ (get total-voting-power proposal-data) voting-power)
+        }
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-public (execute-emergency-proposal (proposal-id uint))
+  (let (
+    (proposal-data (unwrap! (map-get? emergency-proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+    (total-supply (ft-get-supply hoa-token))
+  )
+    (asserts! (> stacks-block-height (get end-block proposal-data)) ERR_VOTING_ACTIVE)
+    (asserts! (not (get executed proposal-data)) ERR_VOTING_ENDED)
+    
+    (let ((threshold-met (>= (* (get total-voting-power proposal-data) u100) (* total-supply EMERGENCY_THRESHOLD))))
+      (if threshold-met
+        (begin
+          (map-set emergency-proposals proposal-id (merge proposal-data {executed: true}))
+          (if (> (get requested-amount proposal-data) u0)
+            (begin
+              (try! (emergency-allocate-funds proposal-id (get requested-amount proposal-data)))
+              (var-set emergency-active false)
+              (ok true)
+            )
+            (begin
+              (var-set emergency-active false)
+              (ok true)
+            )
+          )
+        )
+        (begin
+          (map-set emergency-proposals proposal-id (merge proposal-data {executed: true}))
+          (var-set emergency-active false)
+          (ok false)
+        )
+      )
+    )
+  )
+)
+
+(define-private (emergency-allocate-funds (proposal-id uint) (amount uint))
+  (begin
+    (var-set total-budget (+ (var-get total-budget) amount))
+    (try! (allocate-budget proposal-id amount))
+    (ok true)
+  )
+)
+
+(define-read-only (get-emergency-proposal (proposal-id uint))
+  (map-get? emergency-proposals proposal-id)
+)
+
+(define-read-only (is-emergency-active)
+  (var-get emergency-active)
 )
