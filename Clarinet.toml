@@ -14,6 +14,11 @@ epoch = 3.1
 path = 'contracts/delegation-system.clar'
 clarity_version = 3
 epoch = 3.1
+
+[contracts.maintenance-system]
+path = 'contracts/maintenance-system.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
